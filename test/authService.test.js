@@ -55,7 +55,7 @@ test("registerWithEmail validates input before calling API", async () => {
   assert.equal(called, false);
 });
 
-test("registerWithEmail sends avatar and roles when provided", async () => {
+test("registerWithEmail sends avatar but drops client-supplied roles", async () => {
   const calls = [];
   const api = {
     async post(payload) {
@@ -79,7 +79,6 @@ test("registerWithEmail sends avatar and roles when provided", async () => {
     password: "secret123",
     name: "User",
     avatar: "https://example.com/avatar.jpg",
-    roles: ["editor"],
   });
 });
 

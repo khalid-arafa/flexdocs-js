@@ -3,32 +3,47 @@ import { io } from "socket.io-client";
 export default class SocketService {
   #creds;
   #options;
+  #hasConnected;
+  // undefined means setUserToken() was never called, so the handshake token
+  // (if any) is the only one and must not be overwritten on reconnect.
+  #userToken;
 
   constructor(creds, options = {}) {
     this.#creds = creds;
     this.#options = {
       timeout: options.timeout || 10000,
-      reconnectionAttempts: options.reconnectionAttempts || 5,
+      reconnectionAttempts: options.reconnectionAttempts || Infinity,
       reconnectionDelay: options.reconnectionDelay || 1000,
+      reconnectionDelayMax: options.reconnectionDelayMax || 10000,
       chunkSize: options.chunkSize || 64 * 1024, // 64KB
       getToken: options.getToken || null,
       onConnect: options.onConnect || null,
       onDisconnect: options.onDisconnect || null,
+      onStateChange: options.onStateChange || null,
       onError: options.onError || null,
       ...options,
     };
 
     this.listeners = new Map();
+    // Room/event name -> the subscribe event that created it, replayed on
+    // every reconnect.
+    this.subscriptions = new Map();
     this.activeUploads = new Map();
     this.connected = false;
+    this.connectionState = "connecting";
     this.socket = null;
+    this.#hasConnected = false;
+    this.#userToken = undefined;
 
     this.#initSocket();
   }
 
   #initSocket() {
     try {
-      this.socket = io(this.#creds.baseUrl, {
+      // `io` is overridable so tests can drive a fake socket
+      const connect = this.#options.io || io;
+
+      this.socket = connect(this.#creds.baseUrl, {
         auth: (cb) => {
           const baseAuth = { projectToken: this.#creds.projectToken };
 
@@ -53,18 +68,31 @@ export default class SocketService {
         transports: ["websocket"],
         reconnectionAttempts: this.#options.reconnectionAttempts,
         reconnectionDelay: this.#options.reconnectionDelay,
+        reconnectionDelayMax: this.#options.reconnectionDelayMax,
         timeout: this.#options.timeout,
       });
 
       this.socket.on("connect", () => {
         this.connected = true;
+        this.#setState("connected");
+        // A reconnect gets a new socket id and joins no rooms, and the server
+        // cannot restore that, so every subscription is re-emitted here. The
+        // first connect is skipped: watchCol/watchDoc already emitted.
+        if (this.#hasConnected) {
+          this.#replaySubscriptions();
+        }
+        this.#hasConnected = true;
         if (this.#options.onConnect) {
           this.#options.onConnect();
         }
       });
 
-      this.socket.on("disconnect", () => {
+      this.socket.on("disconnect", (reason) => {
         this.connected = false;
+        // socket.io does not retry a disconnect we asked for ourselves.
+        this.#setState(
+          reason === "io client disconnect" ? "closed" : "reconnecting",
+        );
         // Mark all in-progress uploads as failed
         this.activeUploads.forEach((upload) => {
           if (upload.status === "uploading") {
@@ -90,6 +118,7 @@ export default class SocketService {
 
       this.socket.on("connect_error", (err) => {
         this.connected = false;
+        this.#setState(this.#hasConnected ? "reconnecting" : "connecting");
         if (this.#options.onError) {
           this.#options.onError(err);
         }
@@ -99,14 +128,40 @@ export default class SocketService {
     }
   }
 
+  #setState(state) {
+    if (this.connectionState === state) return;
+    this.connectionState = state;
+    if (this.#options.onStateChange) {
+      this.#options.onStateChange(state);
+    }
+  }
+
+  #replaySubscriptions() {
+    if (this.#userToken !== undefined) {
+      this.socket.emit("set-user-token", this.#userToken);
+    }
+    this.subscriptions.forEach(({ event, payload }) => {
+      this.socket.emit(event, payload);
+    });
+  }
+
   setUserToken(token) {
+    this.#userToken = token || null;
     if (this.socket) {
-      this.socket.emit("set-user-token", token || null);
+      this.socket.emit("set-user-token", this.#userToken);
     }
   }
 
   isConnected() {
     return this.connected && this.socket?.connected;
+  }
+
+  /**
+   * Current connection state
+   * @returns {"connecting"|"connected"|"reconnecting"|"closed"}
+   */
+  getConnectionState() {
+    return this.connectionState;
   }
 
   waitForConnection(timeout = 5000) {
@@ -116,14 +171,21 @@ export default class SocketService {
         return;
       }
 
+      const onConnect = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+
       const timer = setTimeout(() => {
+        // close()/dispose() nulls this.socket, and this timer can outlive it.
+        // An unguarded access here throws inside the timer callback, where
+        // nothing can catch it — it takes the process down and leaves this
+        // promise forever unsettled.
+        this.socket?.off("connect", onConnect);
         reject(new Error("Connection timeout"));
       }, timeout);
 
-      this.socket.once("connect", () => {
-        clearTimeout(timer);
-        resolve(true);
-      });
+      this.socket.once("connect", onConnect);
     });
   }
 
@@ -144,6 +206,10 @@ export default class SocketService {
       this.listeners.set(room, new Set());
     }
     this.listeners.get(room).add(cb);
+    this.subscriptions.set(room, {
+      event: "watch-col-updates",
+      payload: { col: colName },
+    });
 
     this.socket.emit("watch-col-updates", { col: colName });
 
@@ -154,6 +220,7 @@ export default class SocketService {
         set.delete(cb);
         if (set.size === 0) {
           this.listeners.delete(room);
+          this.subscriptions.delete(room);
           this.socket.emit("unwatch-col-updates", { col: colName });
         }
       }
@@ -174,6 +241,12 @@ export default class SocketService {
     }
 
     const docId = pathParts[1];
+    // The server names the event after the bare document id, so listeners must
+    // key on that. The replay registry keys on the full path instead: two
+    // documents with the same id in different collections share one event name,
+    // and keying the registry by id would let the second watch overwrite the
+    // first, silently dropping it from every later reconnect.
+    const subscriptionKey = `doc:${pathParts.join("/")}`;
 
     this.socket.on(docId, cb);
 
@@ -181,6 +254,10 @@ export default class SocketService {
       this.listeners.set(docId, new Set());
     }
     this.listeners.get(docId).add(cb);
+    this.subscriptions.set(subscriptionKey, {
+      event: "watch-doc",
+      payload: { path: docPath },
+    });
 
     this.socket.emit("watch-doc", { path: docPath });
 
@@ -191,8 +268,11 @@ export default class SocketService {
         set.delete(cb);
         if (set.size === 0) {
           this.listeners.delete(docId);
-          this.socket.emit("unwatch-doc", { path: docPath });
         }
+      }
+      this.subscriptions.delete(subscriptionKey);
+      if (!this.listeners.has(docId)) {
+        this.socket.emit("unwatch-doc", { path: docPath });
       }
     };
   }
@@ -398,6 +478,7 @@ export default class SocketService {
       cbs.forEach((cb) => this.socket.off(eventName, cb));
     });
     this.listeners.clear();
+    this.subscriptions.clear();
 
     // Cancel all active uploads
     this.activeUploads.forEach((upload, key) => {
@@ -411,5 +492,7 @@ export default class SocketService {
     }
 
     this.connected = false;
+    this.#hasConnected = false;
+    this.#setState("closed");
   }
 }
