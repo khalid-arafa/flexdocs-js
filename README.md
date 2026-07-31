@@ -53,20 +53,28 @@ const db = getDatabase(creds, options);
 const options = {
   socket: {
     timeout: 10000,
-    reconnectionAttempts: 5,
-    reconnectionDelay: 1000,
+    reconnectionAttempts: Infinity, // Retry forever (default)
+    reconnectionDelay: 1000,        // First retry delay in ms
+    reconnectionDelayMax: 10000,    // Backoff cap in ms
     chunkSize: 64 * 1024,     // Upload chunk size
     getToken: async () => {   // User token for authenticated socket
       return await getUserToken();
     },
     onConnect: () => console.log('Connected'),
     onDisconnect: () => console.log('Disconnected'),
+    onStateChange: (state) => console.log(state),
     onError: (err) => console.error(err)
   }
 };
 
 const storage = getStorage(creds, options);
 ```
+
+Subscriptions live on the socket connection, so the SDK re-emits every active
+`watch()` (and the token from `setUserToken`) after each reconnect. The
+connection state — `'connecting'`, `'connected'`, `'reconnecting'` or
+`'closed'` — is reported to `onStateChange` and readable via
+`socket.getConnectionState()`.
 
 ## Authentication
 
@@ -76,9 +84,9 @@ const result = await auth.registerWithEmail({
   email: 'john@example.com',
   password: 'password123',
   name: 'John Doe',           // optional
-  avatar: 'https://...',      // optional
-  roles: ['editor']           // optional
+  avatar: 'https://...'       // optional
 });
+// Roles are assigned by the server; a `roles` field sent here is ignored.
 ```
 
 ### Login

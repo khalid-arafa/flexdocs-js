@@ -3,9 +3,10 @@
 // Core types
 export interface Credentials {
   baseUrl: string;
-  projectName: string;
   projectCode: string;
   projectToken: string;
+  // Carried in the downloaded credentials file; the SDK does not read it.
+  projectName?: string;
   createdAt?: string;
   downloadedAt?: string;
 }
@@ -27,14 +28,22 @@ export interface ApiClientOptions {
   onError?: (error: any) => void;
 }
 
+export type ConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "closed";
+
 export interface SocketServiceOptions {
   timeout?: number;
   reconnectionAttempts?: number;
   reconnectionDelay?: number;
+  reconnectionDelayMax?: number;
   chunkSize?: number;
   getToken?: () => Promise<string | null> | string | null;
   onConnect?: () => void;
   onDisconnect?: () => void;
+  onStateChange?: (state: ConnectionState) => void;
   onError?: (error: any) => void;
 }
 
@@ -53,11 +62,13 @@ export interface UploadOptions {
 
 export interface UploadProgress {
   file: File;
+  key: string;
   progress: number;
-  status: "pending" | "inProgress" | "completed" | "error";
-  bucketId?: string | null;
-  error?: string;
-  url?: string;
+  // "pending" is the state CustomUpload seeds before the socket reports back;
+  // the rest come from SocketService.uploadFile.
+  status: "pending" | "preparing" | "uploading" | "complete" | "error";
+  error: string | null;
+  url: string | null;
 }
 
 // Query types
@@ -130,20 +141,26 @@ export interface AnonymousAuthResponse {
   lastLoginAt: string;
 }
 
+// Service shapes. The package exports no constructors — only the factory
+// functions at the bottom of this file — so these describe returned objects
+// and cannot be instantiated or subclassed.
+
 // Auth Service
-export class AuthService {
-  constructor(params: { creds: Credentials; api: ApiClient });
+export interface AuthService {
   getUrl(): string;
   loginWithEmail(params: {
     email: string;
     password: string;
   }): Promise<ApiResponse<AuthResponse>>;
+  /**
+   * Roles are not settable here — the server ignores a client-supplied
+   * `roles` field on anonymous self-registration.
+   */
   registerWithEmail(params: {
     email: string;
     password: string;
     name?: string;
     avatar?: string;
-    roles?: string[];
   }): Promise<ApiResponse<AuthResponse>>;
   loginWithToken(params: {
     token: string;
@@ -163,12 +180,7 @@ export class AuthService {
 }
 
 // Storage Service
-export class StorageService {
-  constructor(params: {
-    creds: Credentials;
-    api: ApiClient;
-    socket: SocketService;
-  });
+export interface StorageService {
   getUrl(): string;
   upload(params: {
     files: File | File[];
@@ -205,12 +217,7 @@ export class StorageService {
   }): string;
 }
 
-export class CustomUpload {
-  constructor(params: {
-    socket: SocketService;
-    files: File[];
-    options: UploadOptions;
-  });
+export interface CustomUpload {
   onProgress(cb: (progress: UploadProgress[]) => void): () => void;
   cancel(): void;
   then<TResult1 = string[], TResult2 = never>(
@@ -233,12 +240,7 @@ export class CustomUpload {
 }
 
 // Database Service
-export class DbService {
-  constructor(params: {
-    creds: Credentials;
-    api: ApiClient;
-    socket: SocketService;
-  });
+export interface DbService {
   doc(docPath: string): DocumentRef;
   col(colPath: string): CollectionRef;
   collections(params?: {
@@ -250,13 +252,7 @@ export class DbService {
   renameCollection(params: { oldName: string; newName: string }): Promise<{ success: boolean }>;
 }
 
-export class CollectionRef {
-  constructor(params: {
-    creds: Credentials;
-    colPath: string;
-    socket: SocketService;
-    apiClient: ApiClient;
-  });
+export interface CollectionRef {
   getUrl(): string;
   get(): Promise<any[]>;
   add(data: any): Promise<any>;
@@ -276,13 +272,7 @@ export class CollectionRef {
   doc(docPath: string): DocumentRef;
 }
 
-export class DocumentRef {
-  constructor(params: {
-    creds: Credentials;
-    docPath: string;
-    socket: SocketService;
-    apiClient: ApiClient;
-  });
+export interface DocumentRef {
   getUrl(): string;
   get(): Promise<any>;
   update(data: any): Promise<boolean>;
@@ -292,9 +282,7 @@ export class DocumentRef {
 }
 
 // API Client
-export class ApiClient {
-  constructor(creds: Credentials, options?: ApiClientOptions);
-  init(): this;
+export interface ApiClient {
   test(): Promise<boolean>;
   post(params: { url: string; data: any; config?: any }): Promise<ApiResponse>;
   get(params: { url: string; config?: any }): Promise<ApiResponse>;
@@ -303,10 +291,10 @@ export class ApiClient {
 }
 
 // Socket Service
-export class SocketService {
-  constructor(creds: Credentials, options?: SocketServiceOptions);
+export interface SocketService {
   setUserToken(token: string | null): void;
   isConnected(): boolean;
+  getConnectionState(): ConnectionState;
   waitForConnection(timeout?: number): Promise<boolean>;
   watchCol(
     colPath: string,
@@ -339,32 +327,6 @@ export class SocketService {
   }>;
   close(): void;
 }
-
-// Logger
-export enum LogLevel {
-  DEBUG = 0,
-  INFO = 1,
-  WARN = 2,
-  ERROR = 3,
-  NONE = 4,
-}
-
-export interface LoggerOptions {
-  level?: LogLevel;
-  prefix?: string;
-}
-
-export class Logger {
-  constructor(options?: LoggerOptions);
-  setLevel(level: LogLevel): void;
-  debug(...args: any[]): void;
-  log(...args: any[]): void;
-  info(...args: any[]): void;
-  warn(...args: any[]): void;
-  error(...args: any[]): void;
-}
-
-export const logger: Logger;
 
 // Main exports
 export function getDatabase(

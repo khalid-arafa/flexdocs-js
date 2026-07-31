@@ -76,10 +76,13 @@ export default class AuthService {
    * @param {string} params.password - User password
    * @param {string} [params.name] - User name (optional, max 100 chars)
    * @param {string} [params.avatar] - Avatar URL (optional, max 500 chars)
-   * @param {string[]} [params.roles] - User roles (optional)
    * @returns {Promise<Object>}
+   *
+   * Note: roles are not settable here. Self-registration is anonymous, and the
+   * server ignores a client-supplied `roles` field. Assign roles from an
+   * admin-authenticated context instead.
    */
-  async registerWithEmail({ email, password, name, avatar, roles }) {
+  async registerWithEmail({ email, password, name, avatar }) {
     try {
       this.#validateEmail(email);
       this.#validatePassword(password);
@@ -87,7 +90,6 @@ export default class AuthService {
       const data = { email, password };
       if (name != null) data.name = String(name).trim();
       if (avatar != null) data.avatar = avatar;
-      if (roles != null) data.roles = roles;
 
       const result = await this.api.post({
         url: `${this.getUrl()}/register-with-email`,

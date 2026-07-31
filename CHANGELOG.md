@@ -1,5 +1,43 @@
 # Changelog
 
+## Version 2.0.0 - 2026-07-30
+
+### Breaking Changes
+- TypeScript definitions no longer declare `AuthService`, `StorageService`,
+  `DbService`, `CollectionRef`, `DocumentRef`, `CustomUpload`, `ApiClient` and
+  `SocketService` as classes — the package never exported those values, so
+  importing them as values compiled and then crashed at runtime. They are
+  interfaces now. `Logger`, `LogLevel` and `logger` were removed for the same
+  reason.
+- `auth.registerWithEmail()` no longer accepts `roles`. Self-registration is
+  anonymous and the server ignores a client-supplied `roles` field, so passing
+  it only ever looked like it worked. Assign roles from an admin context.
+- `UploadProgress.status` is `"pending" | "preparing" | "uploading" |
+  "complete" | "error"`, the values the implementation actually emits.
+- Socket reconnection now retries indefinitely by default instead of giving up
+  after 5 attempts.
+
+### Fixed
+- Socket subscriptions are replayed after every reconnect. Subscriptions are
+  per-connection on the server, so previously every `watch()` went permanently
+  silent once the connection dropped.
+- A token set via `setUserToken()` is re-applied on reconnect, before the
+  replayed subscriptions.
+- `waitForConnection()` no longer leaks a `connect` listener when it times out,
+  and no longer throws from inside its timer when the socket has been closed
+  while the wait was pending — that threw where nothing could catch it, taking
+  the process down and leaving the promise unsettled.
+- Two documents with the same id in different collections (`users/1` and
+  `posts/1`) no longer overwrite each other in the replay registry. Previously
+  only the second survived a reconnect and the first went silently dead.
+
+### Added
+- Socket `reconnectionDelayMax` option (backoff cap, default 10s) and
+  `onStateChange` callback.
+- `SocketService.getConnectionState()`: `"connecting"`, `"connected"`,
+  `"reconnecting"` or `"closed"`.
+- Tests for `socketService`, which previously had none.
+
 ## Version 1.0.0 (Improved) - 2026-02-11
 
 ### Breaking Changes
