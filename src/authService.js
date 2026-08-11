@@ -1,4 +1,9 @@
 import ApiClient from "./apiClient.js";
+import {
+  errorFromResult,
+  rethrowAsFlexDocsError,
+  FlexDocsValidationError,
+} from "./errors.js";
 
 export default class AuthService {
   #creds;
@@ -25,7 +30,7 @@ export default class AuthService {
   #validateEmail(email) {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!email || !emailRegex.test(email)) {
-      throw new Error("Invalid email format");
+      throw new FlexDocsValidationError("Invalid email format");
     }
   }
 
@@ -36,7 +41,7 @@ export default class AuthService {
    */
   #validatePassword(password) {
     if (!password || typeof password !== "string" || password.length < 6) {
-      throw new Error("Password must be at least 6 characters");
+      throw new FlexDocsValidationError("Password must be at least 6 characters");
     }
   }
 
@@ -57,15 +62,11 @@ export default class AuthService {
         data: { email, password },
       });
 
-      if (!result.ok) {
-        throw new Error(
-          result.data?.message || `Login failed: ${result.status}`
-        );
-      }
+      if (!result.ok) throw errorFromResult(result, "Login failed");
 
       return result;
     } catch (error) {
-      throw new Error(`Login failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Login failed");
     }
   }
 
@@ -96,15 +97,11 @@ export default class AuthService {
         data,
       });
 
-      if (!result.ok) {
-        throw new Error(
-          result.data?.message || `Registration failed: ${result.status}`
-        );
-      }
+      if (!result.ok) throw errorFromResult(result, "Registration failed");
 
       return result;
     } catch (error) {
-      throw new Error(`Registration failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Registration failed");
     }
   }
 
@@ -117,7 +114,7 @@ export default class AuthService {
   async loginWithToken({ token }) {
     try {
       if (!token || typeof token !== "string") {
-        throw new Error("Token is required");
+        throw new FlexDocsValidationError("Token is required");
       }
 
       const result = await this.api.post({
@@ -125,15 +122,11 @@ export default class AuthService {
         data: { token },
       });
 
-      if (!result.ok) {
-        throw new Error(
-          result.data?.message || `Token login failed: ${result.status}`
-        );
-      }
+      if (!result.ok) throw errorFromResult(result, "Token login failed");
 
       return result;
     } catch (error) {
-      throw new Error(`Token login failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Token login failed");
     }
   }
 
@@ -155,15 +148,11 @@ export default class AuthService {
         data,
       });
 
-      if (!result.ok) {
-        throw new Error(
-          result.data?.message || `Anonymous login failed: ${result.status}`
-        );
-      }
+      if (!result.ok) throw errorFromResult(result, "Anonymous login failed");
 
       return result;
     } catch (error) {
-      throw new Error(`Anonymous login failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Anonymous login failed");
     }
   }
 
@@ -180,7 +169,9 @@ export default class AuthService {
       this.#validatePassword(newPassword);
 
       if (oldPassword === newPassword) {
-        throw new Error("New password must be different from old password");
+        throw new FlexDocsValidationError(
+          "New password must be different from old password",
+        );
       }
 
       const result = await this.api.post({
@@ -188,15 +179,11 @@ export default class AuthService {
         data: { oldPassword, newPassword },
       });
 
-      if (!result.ok) {
-        throw new Error(
-          result.data?.message || `Password change failed: ${result.status}`
-        );
-      }
+      if (!result.ok) throw errorFromResult(result, "Password change failed");
 
       return result;
     } catch (error) {
-      throw new Error(`Password change failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Password change failed");
     }
   }
 
@@ -215,16 +202,11 @@ export default class AuthService {
         data: { email },
       });
 
-      if (!result.ok) {
-        throw new Error(
-          result.data?.message ||
-            `Send reset password email failed: ${result.status}`
-        );
-      }
+      if (!result.ok) throw errorFromResult(result, "Send reset password email failed");
 
       return result;
     } catch (error) {
-      throw new Error(`Send reset password email failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Send reset password email failed");
     }
   }
 
@@ -238,16 +220,11 @@ export default class AuthService {
         url: `${this.getUrl()}/send-email-verification`,
       });
 
-      if (!result.ok) {
-        throw new Error(
-          result.data?.message ||
-            `Send email verification failed: ${result.status}`
-        );
-      }
+      if (!result.ok) throw errorFromResult(result, "Send email verification failed");
 
       return result;
     } catch (error) {
-      throw new Error(`Send email verification failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Send email verification failed");
     }
   }
 
@@ -267,30 +244,85 @@ export default class AuthService {
 
       return result.data;
     } catch (error) {
-      throw new Error(`Get current user failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Get current user failed");
     }
   }
 
   /**
-   * Logout
-   * @returns {Promise<Object>}
+   * Exchange the current token for a fresh one with a full expiry window.
+   *
+   * Returns the new token, or `null` if the current one is no longer valid —
+   * expired, or revoked by a {@link revokeTokens} call from another device. A
+   * null return is the signal to send the user back to a login screen; it is
+   * deliberately not an exception, because an expired session is an ordinary
+   * outcome rather than a failure.
+   *
+   * The server re-verifies the presented token in full (signature, project
+   * binding, and the revocation counter) before issuing a replacement, so this
+   * can never launder a token that has already been invalidated.
+   *
+   * Call it from your `getToken` callback, or when a request comes back 401.
+   * The SDK stores no tokens and so has nothing to refresh on your behalf —
+   * there is no background timer by design.
+   *
+   * @returns {Promise<string|null>} the fresh token, or null to re-authenticate
    */
-  async logout() {
+  async refreshToken() {
     try {
       const result = await this.api.post({
-        url: `${this.getUrl()}/logout`,
+        url: `${this.getUrl()}/refresh-token`,
         data: {},
       });
 
-      if (!result.ok) {
-        throw new Error(
-          result.data?.message || `Logout failed: ${result.status}`
-        );
-      }
+      if (!result.ok) return null;
+      const token = result.data?.token;
+      return typeof token === "string" ? token : null;
+    } catch (error) {
+      rethrowAsFlexDocsError(error, "Token refresh failed");
+    }
+  }
+
+  /**
+   * Invalidate every token ever issued to the signed-in account.
+   *
+   * This is "log out everywhere", and it deliberately includes the token used
+   * to make the call — there is no carve-out for the current session. Discard
+   * whatever token your app holds immediately afterwards; every subsequent
+   * request with it will be rejected.
+   *
+   * Backed by a counter on the account rather than a session store, so it is
+   * all-or-nothing: individual sessions cannot be revoked separately.
+   *
+   * @returns {Promise<Object>}
+   */
+  async revokeTokens() {
+    try {
+      const result = await this.api.post({
+        url: `${this.getUrl()}/revoke-tokens`,
+        data: {},
+      });
+
+      if (!result.ok) throw errorFromResult(result, "Revoke tokens failed");
 
       return result;
     } catch (error) {
-      throw new Error(`Logout failed: ${error.message}`);
+      rethrowAsFlexDocsError(error, "Revoke tokens failed");
     }
+  }
+
+  /**
+   * @deprecated Use {@link revokeTokens}, and note the difference in scope.
+   *
+   * This called `POST /auth/logout`, a route the server has never had, so it
+   * could only ever fail with a 404 wrapped in "Logout failed". It now
+   * delegates to {@link revokeTokens}, which is the only session-ending
+   * primitive the backend offers — but that ends **every** session for the
+   * account, not just this one. If you only meant to end the local session,
+   * discard the token your app holds and do not call this.
+   *
+   * @returns {Promise<Object>}
+   */
+  async logout() {
+    return this.revokeTokens();
   }
 }

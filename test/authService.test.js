@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import AuthService from "../src/authService.js";
+import { FlexDocsValidationError } from "../src/errors.js";
 
 const creds = {
   baseUrl: "https://api.example.com",
@@ -49,7 +50,15 @@ test("registerWithEmail validates input before calling API", async () => {
       email: "bad-email",
       password: "secret123",
     }),
-    /Registration failed: Invalid email format/
+    // Since typed errors landed, the operation prefix is gone: the class
+    // carries the context that the "Registration failed: " string used to,
+    // and dropping it is what stops a server-message-less failure coming out
+    // as "Registration failed: Registration failed: 400".
+    (error) => {
+      assert.ok(error instanceof FlexDocsValidationError);
+      assert.equal(error.message, "Invalid email format");
+      return true;
+    }
   );
 
   assert.equal(called, false);
@@ -130,7 +139,11 @@ test("loginWithToken rejects empty token", async () => {
 
   await assert.rejects(
     auth.loginWithToken({ token: "" }),
-    /Token login failed: Token is required/
+    (error) => {
+      assert.ok(error instanceof FlexDocsValidationError);
+      assert.equal(error.message, "Token is required");
+      return true;
+    }
   );
 });
 

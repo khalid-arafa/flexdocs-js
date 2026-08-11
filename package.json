@@ -1,6 +1,6 @@
 {
   "name": "flexdocs",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "JavaScript SDK for FlexDocs BaaS",
   "type": "module",
   "main": "src/index.js",
@@ -8,7 +8,13 @@
   "scripts": {
     "test": "node --test"
   },
-  "keywords": ["baas", "database", "storage", "auth", "realtime"],
+  "keywords": [
+    "baas",
+    "database",
+    "storage",
+    "auth",
+    "realtime"
+  ],
   "author": "",
   "license": "MIT",
   "dependencies": {

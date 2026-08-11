@@ -95,17 +95,28 @@ class ApiClient {
         res = await this.api[method](url, data, config);
       }
 
+      // `validateStatus: () => true` means axios resolves for every status, so
+      // a 5xx arrives HERE rather than in the catch below. The old retry check
+      // lived only in the catch and tested `error.response.status >= 500`, a
+      // branch nothing could ever reach — the README promised server-error
+      // retries that never happened.
+      if (
+        res.status >= 500 &&
+        retryCount < this.options.retryAttempts &&
+        this.#isIdempotent(method)
+      ) {
+        await this.delay(this.options.retryDelay * Math.pow(2, retryCount));
+        return this.handleRequest(method, url, data, config, retryCount + 1);
+      }
+
       return {
         ok: res.status >= 200 && res.status < 300,
         status: res.status,
         data: res.data,
       };
     } catch (error) {
-      // Retry logic for network errors
-      if (
-        retryCount < this.options.retryAttempts &&
-        this.shouldRetry(error)
-      ) {
+      // Only network-level failures land here: no response was received.
+      if (retryCount < this.options.retryAttempts && this.shouldRetry(error)) {
         await this.delay(this.options.retryDelay * Math.pow(2, retryCount));
         return this.handleRequest(method, url, data, config, retryCount + 1);
       }
@@ -113,20 +124,36 @@ class ApiClient {
       const res = error.response || {};
       return {
         ok: false,
-        status: res.status || 500,
+        // 0, not 500: nothing on the server happened, which is what lets
+        // errors.js distinguish a network failure (safe to retry, even for a
+        // write) from a server error (not necessarily safe).
+        status: res.status || 0,
         data: res.data || { message: error.message },
         error: error.message,
       };
     }
   }
 
+  /**
+   * Whether replaying this method can be assumed harmless.
+   *
+   * Writes are excluded deliberately. FlexDocs `add` is not idempotent — a
+   * request that reached the server, inserted a document, and then failed on
+   * the way back would insert a second one on retry. Silently duplicating a
+   * user's data is far worse than surfacing a 5xx.
+   */
+  #isIdempotent(method) {
+    return method === "get";
+  }
+
   shouldRetry(error) {
-    // Retry on network errors or 5xx server errors
+    // Reached only for failures with no response at all — a connection reset,
+    // DNS failure, or timeout. Retrying those is safe for any method, since
+    // the request provably never arrived.
     return (
       !error.response ||
       error.code === "ECONNABORTED" ||
-      error.code === "ETIMEDOUT" ||
-      (error.response && error.response.status >= 500)
+      error.code === "ETIMEDOUT"
     );
   }
 

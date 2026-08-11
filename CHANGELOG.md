@@ -1,5 +1,73 @@
 # Changelog
 
+## Version 2.1.0 - 2026-08-11
+
+Additive apart from three deliberate behaviour changes, all listed below. No
+export is removed and every rejection is still an `Error`, so existing
+`try/catch` code keeps working.
+
+### Added
+- **`auth.refreshToken()`** exchanges the current token for a fresh one,
+  resolving to `null` when the current one is expired or has been revoked from
+  another device — the cue to send the user back to a login screen. Deliberately
+  not an exception: an expired session is an ordinary outcome. The server
+  re-verifies signature, project binding and the revocation counter before
+  issuing a replacement, so it cannot launder an already-invalidated token.
+  There is no background refresh timer by design — the SDK stores no tokens and
+  so has nothing to refresh on your behalf. Call it from your `getToken`
+  callback, or when a request comes back 401.
+- **`auth.revokeTokens()`** invalidates every token issued to the signed-in
+  account, including the one making the call. Backed by a counter on the
+  account rather than a session store, so it is all-or-nothing.
+- **Typed errors**, exported from the package root: `FlexDocsError` plus
+  `FlexDocsAuthError`, `FlexDocsPermissionError`, `FlexDocsNotFoundError`,
+  `FlexDocsValidationError`, `FlexDocsRateLimitError`, `FlexDocsServerError`,
+  `FlexDocsNetworkError` and `FlexDocsUploadError`. Each carries `status` and
+  the server's stable `code` (`NOT_FOUND`, `UNAUTHORIZED`, ...), so callers can
+  branch with `instanceof` instead of matching on message text:
+
+  ```js
+  import { FlexDocsAuthError, FlexDocsNetworkError } from "flexdocs";
+
+  try {
+    await auth.loginWithEmail({ email, password });
+  } catch (err) {
+    if (err instanceof FlexDocsAuthError) return res.status(401).json(...);
+    if (err instanceof FlexDocsNetworkError) return retryLater();
+    throw err;
+  }
+  ```
+  `code` is `null` against an API build predating typed error responses, which
+  is why the HTTP status remains the primary signal.
+
+### Fixed
+- **Error messages are no longer doubled.** Every method threw an error and
+  then caught its own throw and prefixed it a second time, so a login failure
+  with no server message surfaced as `"Login failed: Login failed: 401"`.
+- **Server errors are actually retried now.** `validateStatus` is configured so
+  axios resolves for every status, which meant the retry check — which lived in
+  the `catch` and tested `error.response.status >= 500` — guarded a branch
+  nothing could ever reach. The README has promised 5xx retries since 1.0.
+  Retries are limited to `GET`: FlexDocs `add` is not idempotent, so replaying
+  a write that had already inserted would silently duplicate a user's data.
+
+### Changed
+- **`auth.logout()` is deprecated and now delegates to `revokeTokens()`.** It
+  called `POST /auth/logout`, a route the server has never had, so it could
+  only ever fail with a 404 wrapped in `"Logout failed"`. Note the difference
+  in scope: `revokeTokens()` ends **every** session for the account, not just
+  the local one. If you only meant to end the local session, discard the token
+  your app holds and do not call this.
+- **Error messages no longer carry an operation prefix.** `"Registration
+  failed: Invalid email format"` is now `"Invalid email format"`; the error's
+  class carries the context that string used to, and removing it is what stops
+  the doubling above. Nothing should be matching on this text — that is what
+  `instanceof` and `code` are for.
+- **A network failure now reports `status: 0` rather than `500`.** Nothing on
+  the server happened, which is exactly what distinguishes it from a server
+  error: a request that provably never arrived is safe to retry even when it
+  was a write.
+
 ## Version 2.0.0 - 2026-07-30
 
 ### Breaking Changes

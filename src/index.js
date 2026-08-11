@@ -5,6 +5,19 @@ import SocketService from "./socketService.js";
 import StorageService from "./storageService.js";
 import { validateBaseUrl } from "./urlUtils.js";
 
+// Re-exported so callers can `instanceof`-check without reaching into src/.
+export {
+  FlexDocsError,
+  FlexDocsAuthError,
+  FlexDocsPermissionError,
+  FlexDocsNotFoundError,
+  FlexDocsValidationError,
+  FlexDocsRateLimitError,
+  FlexDocsServerError,
+  FlexDocsNetworkError,
+  FlexDocsUploadError,
+} from "./errors.js";
+
 /**
  * Validates credentials object
  * @param {Object} creds - Credentials object

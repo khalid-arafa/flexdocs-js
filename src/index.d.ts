@@ -176,6 +176,22 @@ export interface AuthService {
   sendResetPasswordEmail(params: { email: string }): Promise<ApiResponse>;
   sendEmailVerification(): Promise<ApiResponse>;
   getCurrentUser(): Promise<any | null>;
+  /**
+   * Exchange the current token for a fresh one. Resolves to `null` when the
+   * current token is expired or has been revoked — the cue to re-authenticate.
+   */
+  refreshToken(): Promise<string | null>;
+  /**
+   * Invalidate every token issued to the signed-in account, including the one
+   * making this call. Discard your stored token immediately afterwards.
+   */
+  revokeTokens(): Promise<ApiResponse>;
+  /**
+   * @deprecated Use {@link AuthService.revokeTokens}. This called a `/logout`
+   * route the server has never had and could only ever fail; it now delegates
+   * to `revokeTokens()`, which ends EVERY session for the account, not just
+   * this one.
+   */
   logout(): Promise<ApiResponse>;
 }
 
@@ -327,6 +343,27 @@ export interface SocketService {
   }>;
   close(): void;
 }
+
+// Errors. Every rejection from this package is one of these, so a caller can
+// branch with `instanceof` instead of matching on message text.
+export class FlexDocsError extends Error {
+  /** Stable machine-readable identifier from the server, e.g. `NOT_FOUND`. */
+  readonly code: string | null;
+  /** HTTP status, or 0 when the request never reached the server. */
+  readonly status: number | null;
+  readonly cause?: unknown;
+}
+/** Not authenticated — no token, or one expired, malformed, or revoked. */
+export class FlexDocsAuthError extends FlexDocsError {}
+/** Authenticated, but not allowed. Usually a rules denial. */
+export class FlexDocsPermissionError extends FlexDocsError {}
+export class FlexDocsNotFoundError extends FlexDocsError {}
+export class FlexDocsValidationError extends FlexDocsError {}
+export class FlexDocsRateLimitError extends FlexDocsError {}
+export class FlexDocsServerError extends FlexDocsError {}
+/** The request never reached the server. Safe to retry, even for writes. */
+export class FlexDocsNetworkError extends FlexDocsError {}
+export class FlexDocsUploadError extends FlexDocsError {}
 
 // Main exports
 export function getDatabase(
